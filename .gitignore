@@ -1,0 +1,41 @@
+# Gradle
+.gradle/
+**/build/
+**/out/
+!**/gradle/wrapper/gradle-wrapper.jar
+
+# Minecraft run directories
+**/run/
+**/run-data/
+**/logs/
+**/crash-reports/
+
+# IntelliJ IDEA
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+
+# Eclipse
+.classpath
+.project
+.settings/
+bin/
+
+# VS Code
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temp & local config
+*.log
+*.tmp
+local.properties
+
+# Local-only detailed docs (only upload the concise spec)
+docs/需求记录.md
+docs/提示词记录.md

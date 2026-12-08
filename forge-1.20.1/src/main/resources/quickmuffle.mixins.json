@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.quickmuffle.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "quickmuffle.refmap.json",
+  "mixins": [],
+  "client": [
+    "client.SoundEngineMixin",
+    "client.MouseHandlerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
