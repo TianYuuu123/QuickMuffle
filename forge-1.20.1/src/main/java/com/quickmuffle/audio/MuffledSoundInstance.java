@@ -16,8 +16,8 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * Lightweight SoundInstance delegate that applies both SoundGroup volume scaling
- * and Peak Volume Protection (50% attenuation), including OpenAL gain-clamp compensation
- * for sounds whose raw volume exceeds 1.0F (e.g. Ghast screams, explosions, Dragon roars, thunder).
+ * and Peak Volume Protection (dynamic logarithmic dB compression), including OpenAL gain-clamp
+ * compensation for sounds whose raw volume exceeds 1.0F (e.g. Ghast screams, explosions, Dragon roars, thunder).
  */
 public class MuffledSoundInstance implements SoundInstance {
     protected final SoundInstance delegate;

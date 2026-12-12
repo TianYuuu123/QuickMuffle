@@ -143,19 +143,22 @@ public final class TickableSoundTracker {
                     || Math.abs(this.lastEvaluatedGroupScale - groupScale) > 0.005F;
 
             if (configOrScaleChanged || this.lastPeakEvalMs == 0L || (nowMs - this.lastPeakEvalMs) >= PEAK_EVAL_INTERVAL_MS) {
+                boolean isFirstEval = this.lastPeakEvalMs == 0L;
                 this.lastPeakEvalMs = nowMs;
                 this.lastEnabledState = true;
                 this.lastThresholdDb = thresholdDb;
                 this.lastEvaluatedGroupScale = groupScale;
 
-                // Emit HUD flash pulse on fresh trigger or threshold/toggle transition, avoiding per-tick alert spam
+                // Emit HUD flash pulse on fresh trigger or threshold/toggle transition, avoiding per-tick alert spam;
+                // only record into the 150ms transient stacking window on initial playback so running machines never self-stack.
                 boolean shouldEmitPulse = !this.lastWasTriggered || configOrScaleChanged;
                 PeakVolumeProtector.EvaluationResult result = peakProtector.evaluate(
                         sound,
                         group,
                         rawVolume,
                         groupScale,
-                        shouldEmitPulse
+                        shouldEmitPulse,
+                        isFirstEval
                 );
                 this.lastWasTriggered = result.triggered();
                 this.cachedPeakMultiplier = result.multiplier();

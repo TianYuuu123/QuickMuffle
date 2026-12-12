@@ -13,20 +13,34 @@ import java.util.Locale;
 
 /**
  * Peak Volume Protection engine:
- * Estimates perceived ear-level dB calibrated around Totem of Undying activation and Ghast screams (~80-90 dB),
- * and automatically attenuates triggering sounds to 50% volume to prevent ear-blasting spikes.
+ * Estimates perceived ear-level dB calibrated around Totem of Undying activation and Ghast screams (~85-88 dB),
+ * tracks 150ms multi-sound transient stacking (e.g. Totem + big_fall + hurt or chain explosions),
+ * and applies dynamic logarithmic dB compression (at least -12 dB / <= 0.25F, floored at 0.05F).
  */
 public class PeakVolumeProtector {
-    public static final float PROTECTION_MULTIPLIER = 0.5F;
+    public static final float MIN_TRIGGER_ATTENUATION_DB = 12.0F;
+    public static final float MAX_TRIGGER_MULTIPLIER = 0.25F;
+    public static final float MIN_PROTECTION_MULTIPLIER = 0.05F;
     public static final long TRIGGER_FLASH_DURATION_MS = 1500L;
 
     private static final float BASE_FULL_SCALE_DB = 68.0F;
     private static final float REFERENCE_LOUD_BOOST_DB = 18.0F;
     private static final float GLOBAL_NON_ATTENUATED_BOOST_DB = 11.0F;
-    private static final float HIGH_IMPACT_KEYWORD_BOOST_DB = 7.0F;
+    private static final float HIGH_IMPACT_KEYWORD_BOOST_DB = 8.5F;
     private static final float MAX_INTRINSIC_BOOST_DB = 20.0F;
 
+    // 150ms zero-GC ring buffer for simultaneous transient sound energy stacking
+    private static final int ENERGY_WINDOW_SLOTS = 16;
+    private static final long ENERGY_WINDOW_MS = 150L;
+    private static final float STACK_MIN_AMPLITUDE = 0.35F;
+    private static final float MAX_STACK_BOOST_DB = 10.0F;
+
     private final MuffleConfigManager configManager;
+
+    private final Object energyWindowLock = new Object();
+    private final long[] energyWindowTimestamps = new long[ENERGY_WINDOW_SLOTS];
+    private final float[] energyWindowSq = new float[ENERGY_WINDOW_SLOTS];
+    private int energyWindowCursor = 0;
 
     private volatile long lastTriggeredTimeMs = 0L;
     private volatile Component lastTriggeredSourceName = Component.empty();
@@ -77,21 +91,14 @@ public class PeakVolumeProtector {
     }
 
     /**
-     * Evaluates a resolved SoundInstance after applying its SoundGroup scale.
+     * Evaluates a resolved one-shot SoundInstance after applying its SoundGroup scale.
      */
     public EvaluationResult evaluate(SoundInstance sound, SoundGroup group, float rawVolume, float groupScale) {
-        return evaluate(sound, group, rawVolume, groupScale, true);
+        return evaluate(sound, group, rawVolume, groupScale, true, true);
     }
 
     /**
      * Evaluates a resolved SoundInstance after applying its SoundGroup scale.
-     *
-     * @param sound         the underlying SoundInstance (resolved so getVolume() and getSound() are valid)
-     * @param group         the SoundGroup owning this sound
-     * @param rawVolume     delegate.getVolume() before group scaling
-     * @param groupScale    current effective group multiplier [0.0F ~ 1.0F]
-     * @param emitHudPulse  whether triggering should refresh the 1.5s HUD alert pulse
-     * @return evaluation result indicating whether 50% attenuation should apply and the estimated dB
      */
     public EvaluationResult evaluate(
             SoundInstance sound,
@@ -100,26 +107,67 @@ public class PeakVolumeProtector {
             float groupScale,
             boolean emitHudPulse
     ) {
+        return evaluate(sound, group, rawVolume, groupScale, emitHudPulse, emitHudPulse);
+    }
+
+    /**
+     * Evaluates a resolved SoundInstance with dynamic logarithmic dB compression and optional
+     * 150ms transient stacking contribution.
+     *
+     * @param sound                 the underlying SoundInstance (resolved so getVolume() and getSound() are valid)
+     * @param group                 the SoundGroup owning this sound
+     * @param rawVolume             delegate.getVolume() before group scaling
+     * @param groupScale            current effective group multiplier [0.0F ~ 1.0F]
+     * @param emitHudPulse          whether triggering should refresh the 1.5s HUD alert pulse
+     * @param recordTransientEnergy whether to push this sound's energy into the 150ms transient stacking window
+     *                              (false for periodic tickable re-evaluations to prevent self-stacking)
+     */
+    public EvaluationResult evaluate(
+            SoundInstance sound,
+            SoundGroup group,
+            float rawVolume,
+            float groupScale,
+            boolean emitHudPulse,
+            boolean recordTransientEnergy
+    ) {
         if (!configManager.isPeakProtectionEnabled() || rawVolume <= 0.001F || groupScale <= 0.001F) {
             return EvaluationResult.PASS;
         }
 
-        float estimatedDb = estimatePerceivedDb(sound, rawVolume, groupScale);
-        int thresholdDb = configManager.getProtectionThresholdDb();
-        if (estimatedDb > (float) thresholdDb) {
-            if (emitHudPulse) {
-                long now = System.currentTimeMillis();
-                this.lastTriggeredTimeMs = now;
-                this.lastTriggeredSourceName = group != null ? group.getDisplayName() : Component.literal(String.valueOf(sound.getLocation()));
-                this.lastTriggeredDb = Math.round(estimatedDb);
-            }
-            return new EvaluationResult(true, PROTECTION_MULTIPLIER, estimatedDb);
+        float distFactor = computeDistanceAttenuation(sound, rawVolume);
+        float earAmplitude = Math.min(1.0F, rawVolume) * distFactor * groupScale;
+        if (earAmplitude <= 0.001F) {
+            return EvaluationResult.PASS;
         }
-        return new EvaluationResult(false, 1.0F, estimatedDb);
+
+        long nowMs = System.currentTimeMillis();
+        float singleDb = estimatePerceivedDbFromAmplitude(sound, rawVolume, earAmplitude);
+        float stackBoostDb = computeAndRecordTransientStackBoostDb(earAmplitude, nowMs, recordTransientEnergy);
+        float effectiveDb = Math.max(0.0F, Math.min(115.0F, singleDb + stackBoostDb));
+
+        int thresholdDb = configManager.getProtectionThresholdDb();
+        if (effectiveDb > (float) thresholdDb) {
+            float excessDb = effectiveDb - (float) thresholdDb;
+            // At least -12 dB (0.25F) upon triggering so ear-blasting spikes become noticeably soft immediately;
+            // deeper attenuation as sound exceeds threshold further (or user lowers dB threshold), floored at 0.05F.
+            float attenuationDb = Math.max(MIN_TRIGGER_ATTENUATION_DB, excessDb * 1.35F + 2.0F);
+            float multiplier = (float) Math.pow(10.0D, -attenuationDb / 20.0D);
+            multiplier = Math.max(MIN_PROTECTION_MULTIPLIER, Math.min(MAX_TRIGGER_MULTIPLIER, multiplier));
+
+            if (emitHudPulse) {
+                this.lastTriggeredTimeMs = nowMs;
+                this.lastTriggeredSourceName = group != null
+                        ? group.getDisplayName()
+                        : Component.literal(String.valueOf(sound.getLocation()));
+                this.lastTriggeredDb = Math.round(effectiveDb);
+            }
+            return new EvaluationResult(true, multiplier, effectiveDb);
+        }
+        return new EvaluationResult(false, 1.0F, effectiveDb);
     }
 
     /**
-     * Estimates ear-level perceived decibels (dB) calibrated so:
+     * Estimates ear-level perceived decibels (dB) for a single sound calibrated so:
      * - Totem of Undying (item.totem.use) & close Ghast scream/warn map to ~85-88 dB.
      * - Close explosions, thunder, Dragon/Wither/Warden/Modded Boss blasts map to ~80-88 dB.
      * - Ordinary footsteps, block placement, idle mobs & ambient noise stay below 70 dB.
@@ -130,10 +178,53 @@ public class PeakVolumeProtector {
         if (earAmplitude <= 0.001F) {
             return 0.0F;
         }
+        return estimatePerceivedDbFromAmplitude(sound, rawVolume, earAmplitude);
+    }
 
+    private float estimatePerceivedDbFromAmplitude(SoundInstance sound, float rawVolume, float earAmplitude) {
         float baseDb = BASE_FULL_SCALE_DB + 20.0F * (float) Math.log10(earAmplitude);
         float intrinsicBoostDb = computeIntrinsicBoostDb(sound, rawVolume);
         return Math.max(0.0F, Math.min(110.0F, baseDb + intrinsicBoostDb));
+    }
+
+    private float computeAndRecordTransientStackBoostDb(float earAmplitude, long nowMs, boolean recordTransientEnergy) {
+        if (earAmplitude < STACK_MIN_AMPLITUDE) {
+            return 0.0F;
+        }
+
+        float stackBoostDb = 0.0F;
+        float selfEnergySq = earAmplitude * earAmplitude;
+
+        synchronized (energyWindowLock) {
+            float windowEnergySq = 0.0F;
+            for (int i = 0; i < ENERGY_WINDOW_SLOTS; i++) {
+                long ts = energyWindowTimestamps[i];
+                if (ts <= 0L) {
+                    continue;
+                }
+                long elapsed = nowMs - ts;
+                if (elapsed >= 0L && elapsed < ENERGY_WINDOW_MS) {
+                    float decay = 1.0F - ((float) elapsed / (float) ENERGY_WINDOW_MS);
+                    windowEnergySq += energyWindowSq[i] * decay;
+                }
+            }
+
+            if (windowEnergySq > 0.0001F) {
+                float combinedAmplitude = (float) Math.sqrt(windowEnergySq + selfEnergySq);
+                float ratio = combinedAmplitude / earAmplitude;
+                if (ratio > 1.0F) {
+                    stackBoostDb = Math.min(MAX_STACK_BOOST_DB, 20.0F * (float) Math.log10(ratio));
+                }
+            }
+
+            if (recordTransientEnergy) {
+                energyWindowTimestamps[energyWindowCursor] = nowMs;
+                energyWindowSq[energyWindowCursor] = selfEnergySq;
+                energyWindowCursor = (energyWindowCursor + 1) % ENERGY_WINDOW_SLOTS;
+            }
+        }
+
+        return stackBoostDb;
     }
 
     public static float computeDistanceAttenuation(SoundInstance sound, float rawVolume) {
@@ -166,6 +257,7 @@ public class PeakVolumeProtector {
                 ? (float) Math.min(MAX_INTRINSIC_BOOST_DB, 14.0D * Math.log10(rawVolume))
                 : 0.0F;
 
+        // Explicit reference loud sounds (Totem, Ghast scream/warn, plus user-added mod sounds)
         if (configManager.isReferenceLoudSound(soundId)) {
             return Math.max(REFERENCE_LOUD_BOOST_DB, excessVolDb);
         }
@@ -176,7 +268,7 @@ public class PeakVolumeProtector {
             globalBonus = GLOBAL_NON_ATTENUATED_BOOST_DB;
         }
 
-        float keywordBonus = (rawVolume >= 0.95F && isHighImpactSoundPath(path))
+        float keywordBonus = (rawVolume >= 0.80F && isHighImpactSoundPath(path))
                 ? HIGH_IMPACT_KEYWORD_BOOST_DB
                 : 0.0F;
 
@@ -197,8 +289,16 @@ public class PeakVolumeProtector {
                 || path.contains("roar")
                 || path.contains("shriek")
                 || path.contains("sonic_boom")
+                || path.contains("warden.sonic_boom")
                 || path.contains("thunder")
+                || path.contains("trident.thunder")
                 || path.contains("totem")
+                || path.contains("big_fall")
+                || path.contains("anvil.land")
+                || path.contains("anvil.destroy")
+                || path.contains("mace.smash")
+                || path.contains("firework_rocket.large_blast")
+                || path.contains("ghast.warn")
                 || path.contains("wither.spawn")
                 || path.contains("wither.death")
                 || path.contains("ender_dragon.death")

@@ -143,6 +143,7 @@ public final class TickableSoundTracker {
                     || Math.abs(this.lastEvaluatedGroupScale - groupScale) > 0.005F;
 
             if (configOrScaleChanged || this.lastPeakEvalMs == 0L || (nowMs - this.lastPeakEvalMs) >= PEAK_EVAL_INTERVAL_MS) {
+                boolean isFirstEval = this.lastPeakEvalMs == 0L;
                 this.lastPeakEvalMs = nowMs;
                 this.lastEnabledState = true;
                 this.lastThresholdDb = thresholdDb;
@@ -154,7 +155,8 @@ public final class TickableSoundTracker {
                         group,
                         rawVolume,
                         groupScale,
-                        shouldEmitPulse
+                        shouldEmitPulse,
+                        isFirstEval
                 );
                 this.lastWasTriggered = result.triggered();
                 this.cachedPeakMultiplier = result.multiplier();
