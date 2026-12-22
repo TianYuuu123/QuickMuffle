@@ -1,5 +1,6 @@
 package com.quickmuffle.audio;
 
+import com.quickmuffle.QuickMuffle;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -26,6 +27,7 @@ import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,6 +42,7 @@ public class SoundGroupResolver {
     private final SoundGroupManager groupManager;
     private final PeakVolumeProtector peakProtector;
     private final Map<ResourceLocation, SemanticFallbackTarget> semanticCache = new ConcurrentHashMap<>();
+    private final Set<String> loggedIncompatibleSoundClasses = ConcurrentHashMap.newKeySet();
 
     public SoundGroupResolver(SoundGroupManager groupManager, PeakVolumeProtector peakProtector) {
         this.groupManager = groupManager;
@@ -51,6 +54,21 @@ public class SoundGroupResolver {
         if (sound == null || sound instanceof MuffledSoundInstance) {
             return;
         }
+        try {
+            handlePlaySound(event, sound);
+        } catch (Throwable t) {
+            String className = sound.getClass().getName();
+            if (loggedIncompatibleSoundClasses.add(className)) {
+                QuickMuffle.LOGGER.warn(
+                        "QuickMuffle encountered an unexpected error handling SoundInstance {}, passing through unmodified.",
+                        className,
+                        t
+                );
+            }
+        }
+    }
+
+    private void handlePlaySound(PlaySoundEvent event, SoundInstance sound) {
         ResourceLocation soundId = sound.getLocation();
         if (soundId == null || shouldIgnoreSound(sound, soundId)) {
             return;
@@ -390,13 +408,14 @@ public class SoundGroupResolver {
 
     private float estimateSoundEnergy(Minecraft mc, SoundInstance sound) {
         float baseVol = 0.85F;
-        // Guard against calling getVolume() before SoundInstance.resolve() populates sound.getSound()
-        if (sound.getSound() != null) {
-            try {
-                baseVol = Math.max(0.1F, Math.min(1.5F, sound.getVolume()));
-            } catch (Exception ignored) {
-                baseVol = 0.85F;
+        // Never call sound.getSound() during PlaySoundEvent (pre-resolve): mods like AmbientSounds throw NPE or re-roll random sounds.
+        try {
+            float raw = sound.getVolume();
+            if (Float.isFinite(raw) && raw > 0.0F) {
+                baseVol = Math.max(0.1F, Math.min(1.5F, raw));
             }
+        } catch (Throwable ignored) {
+            baseVol = 0.85F;
         }
         if (sound.isRelative() || sound.getAttenuation() == SoundInstance.Attenuation.NONE) {
             return Math.min(1.0F, baseVol * 0.85F);

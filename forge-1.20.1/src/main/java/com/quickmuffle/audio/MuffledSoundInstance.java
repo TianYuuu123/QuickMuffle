@@ -141,9 +141,7 @@ public class MuffledSoundInstance implements SoundInstance {
             this.virtualZ = player.getZ() + dz * invDist;
             this.useVirtualPosition = true;
 
-            int attDist = delegate.getSound() != null && delegate.getSound().getAttenuationDistance() > 0
-                    ? delegate.getSound().getAttenuationDistance()
-                    : 16;
+            int attDist = PeakVolumeProtector.safeGetAttenuationDistance(delegate);
             float unitDistAtten = Math.max(0.5F, 1.0F - (1.0F / (float) attDist));
             return Math.min(1.0F, targetHeardGain / unitDistAtten);
         }

@@ -83,11 +83,12 @@ public final class TickableSoundTracker {
     }
 
     private static float readSafeRawVolume(SoundInstance sound) {
-        if (sound.getSound() != null) {
-            try {
-                return Math.max(0.0F, sound.getVolume());
-            } catch (Exception ignored) {
+        try {
+            float v = sound.getVolume();
+            if (Float.isFinite(v)) {
+                return Math.max(0.0F, v);
             }
+        } catch (Throwable ignored) {
         }
         return 1.0F;
     }

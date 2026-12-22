@@ -37,7 +37,7 @@
   - 持续循环型音效（`TickableSoundInstance`，如 Mekanism / Immersive Engineering / Create 机器）保留原实例注册进 `SoundEngine`，通过 Guava `MapMaker().weakKeys()` 弱引用并发追踪 + 零 `@Redirect` 的 `SoundEngineMixin` 实现零内存泄漏、零 20Hz 重播死循环与持续音效 **0 延迟实时变声**。
 - **大型整合包即装即用（ATM10 等实测兼容）**：
   - 通过高优先级纯客户端 `MouseHandlerMixin`（`priority = 500`）在游戏内按住快捷键时独占接管滚轮与中键，免疫 `Relics`、`Iron's Spellbooks`、`Keybind Bundles`、`JustZoom` 等模组的事件截胡，且绝不干扰任何背包/箱子/菜单界面；
-  - `PlaySoundEvent` 采用 `EventPriority.LOWEST`，与 `Extreme Sound Muffler`、`Sound Physics Remastered` 等音频模组和平共存。
+  - `PlaySoundEvent` 采用 `EventPriority.LOWEST` 并具备全链路自定义 `SoundInstance` 防崩保护，与 `Extreme Sound Muffler`、`Sound Physics Remastered`、`AmbientSounds` 等音频模组和平共存。
 - **100% 纯客户端**：无服务端依赖，直连任意原版或模组服务器。
 
 ---

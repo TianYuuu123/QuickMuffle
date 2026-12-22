@@ -227,6 +227,20 @@ public class PeakVolumeProtector {
         return stackBoostDb;
     }
 
+    public static int safeGetAttenuationDistance(SoundInstance sound) {
+        if (sound == null) {
+            return 16;
+        }
+        try {
+            Sound resolved = sound.getSound();
+            if (resolved != null && resolved.getAttenuationDistance() > 0) {
+                return resolved.getAttenuationDistance();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 16;
+    }
+
     public static float computeDistanceAttenuation(SoundInstance sound, float rawVolume) {
         if (sound.isRelative() || sound.getAttenuation() == SoundInstance.Attenuation.NONE) {
             return 1.0F;
@@ -237,11 +251,7 @@ public class PeakVolumeProtector {
             return 1.0F;
         }
 
-        int attDist = 16;
-        Sound resolvedSound = sound.getSound();
-        if (resolvedSound != null && resolvedSound.getAttenuationDistance() > 0) {
-            attDist = resolvedSound.getAttenuationDistance();
-        }
+        int attDist = safeGetAttenuationDistance(sound);
 
         double effectiveRadius = Math.max(1.0D, rawVolume) * (double) attDist;
         double dx = sound.getX() - player.getX();
